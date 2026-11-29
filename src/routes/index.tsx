@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type TouchEvent } from "react";
 import { flushSync } from "react-dom";
-import { Trash2, Users, Keyboard, Plus, ChevronDown, ChevronLeft, ChevronRight, Check, Sun, Moon, Monitor, Settings, FileText, CalendarPlus, ArrowRight, ArrowLeftRight, X } from "lucide-react";
+import { Trash2, Users, Keyboard, Plus, ChevronDown, ChevronLeft, ChevronRight, Check, Sun, Moon, Monitor, Settings, FileText, ArrowRight, ArrowLeftRight, X } from "lucide-react";
 import { format, addDays, isToday, startOfMonth, endOfMonth, isSameMonth, startOfWeek, getDay, differenceInCalendarWeeks, differenceInCalendarDays, getDaysInMonth, subMonths, addMonths } from "date-fns";
 import { it } from "date-fns/locale";
 
@@ -31,7 +31,6 @@ import { cn } from "@/lib/utils";
 import { useThemePref, type ThemePref } from "@/lib/theme";
 import { DayEditPanels } from "@/components/shift-editor";
 import { buildBackup, countOverrides, mergeOverrides, parseBackup, saveJson } from "@/lib/backup";
-import { buildMonthIcs, countIcsEvents, saveIcs } from "@/lib/month-ics";
 import { buildMonthPdf, buildMonthReport, savePdf, type MonthRow } from "@/lib/month-report";
 import { fileAnchor, loadFiles, saveFiles, trimFiles, type FileStore } from "@/lib/files";
 import {
@@ -662,8 +661,6 @@ function Index() {
   // Esito dell'ultima esportazione/importazione delle modifiche, mostrato sotto i pulsanti.
   const [backupNote, setBackupNote] = useState<{ title: string; body: string } | null>(null);
   const backupRef = useRef<HTMLInputElement>(null);
-  // Pop-up di spiegazione che precede la generazione del file per il calendario.
-  const [calendarAsk, setCalendarAsk] = useState(false);
   const [monthMenuOpen, setMonthMenuOpen] = useState(false);
   const [popupDate, setPopupDate] = useState<Date | null>(null);
   // Tessera di cui è aperto il riquadro "Turno originale" (toccando il pallino): "settimana-giorno".
@@ -1209,7 +1206,7 @@ function Index() {
   const canEditShift = hasFiles && !!selected;
 
   // Tutti i giorni del mese mostrato, con il turno finale (modifiche e straordinari compresi).
-  const monthDays = useMemo(() => {
+  const monthReport = useMemo(() => {
     const days: MonthRow[] = [];
     if (month && selected) {
       const count = getDaysInMonth(month);
@@ -1218,10 +1215,9 @@ function Index() {
         days.push({ date, data: applyOverride(resolveDay(selected, date)?.data ?? null, overrideFor(date, selected)) });
       }
     }
-    return days;
-  }, [month, selected, resolveDay, overrideFor]);
-  // Orari di chiusura per giorno della settimana (Orari di esercizio): servono al lucchetto "Chiusura" del PDF
-  const monthReport = useMemo(() => buildMonthReport(monthDays, hours.map((h) => h.close)), [monthDays, hours]);
+    // Orari di chiusura per giorno della settimana (Orari di esercizio): servono al lucchetto "Chiusura" del PDF
+    return buildMonthReport(days, hours.map((h) => h.close));
+  }, [month, selected, resolveDay, overrideFor, hours]);
   // Se mancano dei giorni il totale è parziale.
   const partialNote = notice?.partial ?? null;
   const monthLabel = month ? format(month, "MMMM yyyy", { locale: it }).replace(/^./, (c) => c.toUpperCase()) : "";
@@ -1239,24 +1235,6 @@ function Index() {
     });
     const safeName = selected.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "turni";
     void savePdf(bytes, `Turni-${safeName}-${format(month!, "yyyy-MM")}.pdf`);
-  };
-  // Esporta il mese mostrato nel calendario del telefono (file .ics): un evento per ogni turno, ferie o ROL.
-  const exportCalendar = () => {
-    if (!hasMonth) return;
-    if (countIcsEvents(monthDays) === 0) {
-      setBackupNote({ title: "Nessun evento da esportare", body: "In questo mese non ci sono turni, ferie o ROL." });
-      return;
-    }
-    setCalendarAsk(true);
-  };
-  // "OK" nel pop-up: genera davvero il file .ics.
-  const confirmCalendar = () => {
-    setCalendarAsk(false);
-    if (!hasMonth) return;
-    setSettingsOpen(false);
-    setOvertimeOpen(false);
-    const safeName = selected.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "turni";
-    void saveIcs(buildMonthIcs(selected, monthDays, hours), `Turni-${safeName}-${format(month!, "yyyy-MM")}.ics`);
   };
   // Esporta le modifiche di tutti i mesi in un file; sui telefoni si apre la condivisione.
   const exportBackup = () => {
@@ -2053,37 +2031,27 @@ function Index() {
                     {advancedOpen && (
                       <div className="animate-in fade-in-0 slide-in-from-top-1 -mx-3.5 min-h-0 overflow-y-auto overscroll-contain px-3.5 pt-1 duration-200 motion-reduce:animate-none">
                     <p className="mb-1.5 text-xs font-medium text-muted-foreground">Mese</p>
-                    <div className="flex items-stretch gap-2">
+                    <div className="flex items-center gap-2">
                       <button
                         type="button"
                         disabled={!hasMonth}
                         aria-expanded={overtimeOpen}
                         onClick={toggleOvertime}
-                        className="flex min-h-[58px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[14px] px-1 text-[12px] font-semibold text-foreground disabled:opacity-40"
+                        className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-1 rounded-[14px] px-2.5 text-left text-sm font-semibold text-foreground disabled:opacity-40"
                         style={{ backgroundColor: "var(--glass-chip)" }}
                       >
-                        <ChevronDown className={cn("size-5 shrink-0 transition-transform duration-200", overtimeOpen && "rotate-180")} />
                         Straordinari
+                        <ChevronDown className={cn("size-4 shrink-0 transition-transform duration-200", overtimeOpen && "rotate-180")} />
                       </button>
                       <button
                         type="button"
                         disabled={!hasMonth}
                         onClick={generatePdf}
-                        className="flex min-h-[58px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[14px] px-1 text-[12px] font-semibold text-foreground disabled:opacity-40"
+                        className="flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-[14px] px-2 text-sm font-semibold text-foreground disabled:opacity-40"
                         style={{ backgroundColor: "var(--glass-chip)" }}
                       >
-                        <FileText className="size-5 shrink-0" />
-                        PDF
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!hasMonth}
-                        onClick={exportCalendar}
-                        className="flex min-h-[58px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[14px] px-1 text-[12px] font-semibold text-foreground disabled:opacity-40"
-                        style={{ backgroundColor: "var(--glass-chip)" }}
-                      >
-                        <CalendarPlus className="size-5 shrink-0" />
-                        Calendario
+                        <FileText className="size-4 shrink-0" />
+                        Genera PDF
                       </button>
                     </div>
                       {overtimeOpen && hasMonth && (
@@ -2490,32 +2458,6 @@ function Index() {
           </p>
         )}
       </div>
-
-      <Dialog open={calendarAsk} onOpenChange={setCalendarAsk}>
-        <DialogContent
-          className="top-[max(1rem,calc(50dvh-380px))] max-h-[calc(100dvh-2rem)] w-[360px] max-w-[calc(100vw-1rem)] translate-y-0 gap-3.5 border-0 bg-transparent px-2 pb-3 pt-0 shadow-none sm:rounded-none"
-          showCloseButton={false}
-          onOpenAutoFocus={(e) => e.preventDefault()}
-        >
-          <div className="ios-card glass rounded-[28px] p-5">
-            <DialogTitle className="text-lg font-semibold leading-tight tracking-normal">Esporta nel calendario</DialogTitle>
-            <p className="mt-2.5 text-sm leading-snug text-muted-foreground">
-              Verrà generato un file .ics con turni, ferie e ROL di {month ? dateCapitalized(month, "MMMM yyyy") : ""}.
-            </p>
-            <p className="mt-2.5 text-sm leading-snug text-muted-foreground">
-              Invialo per mail: aprendolo dall’allegato verrà proposto di aggiungere tutti gli eventi al calendario
-            </p>
-            <button
-              type="button"
-              onClick={confirmCalendar}
-              className="mt-4 flex min-h-[46px] w-full items-center justify-center rounded-[14px] text-[15px] font-semibold"
-              style={{ backgroundColor: accent, color: contrastTextColor(accent) }}
-            >
-              OK
-            </button>
-          </div>
-        </DialogContent>
-      </Dialog>
 
       <Dialog open={!!dayPopup} onOpenChange={(o) => !o && setPopupDate(null)}>
         <DialogContent
