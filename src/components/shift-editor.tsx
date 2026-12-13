@@ -21,7 +21,7 @@ import {
   type OvertimeSide,
 } from "@/lib/shifts";
 
-type Panel = "closed" | "edit" | "ot" | "leave";
+type Panel = "closed" | "edit" | "ot" | "leave" | "holiday";
 /** `brk`: pausa scelta a mano (0, 30 o 60 minuti); assente = regola automatica. */
 type ShiftDraft = { rest: boolean; start: string; end: string; brk?: number };
 type OtDraft = { side: OvertimeSide | "all"; dur: string };
@@ -121,15 +121,20 @@ export function DayEditPanels({
   const [leaveDraft, setLeaveDraft] = useState<LeaveDraft>(() => leaveDraftFrom(override?.perm));
   // Con "Intero turno" attivo, toccando Salva si sceglie se è ferie o ROL.
   const [choosingKind, setChoosingKind] = useState(false);
+  // Festivo: con "Altro" si mostra l'elenco delle ore invece dei pulsanti 6 e 8.
+  const [holidayOther, setHolidayOther] = useState(false);
 
   const shiftModified = hasShiftOverride(override);
   const hasOt = !!override?.ot;
   const hasLeave = !!override?.perm;
+  // Giorno festivo: solo in un giorno vuoto, con le sole ore (contano nel totale della settimana).
+  const isHoliday = !!override?.perm && "min" in override.perm && override.perm.kind === "festivo";
   // Straordinario e ROL si escludono a vicenda; lo straordinario vuole un turno. Le ferie/ROL si possono
   // inserire anche in un giorno vuoto (solo ore), ma non se è segnato "a riposo".
   const canOvertime = !!ordinary && !hasLeave;
   const leaveOnly = !ordinary;
-  const canLeave = leaveOnly ? !override?.rest : !hasOt;
+  const canLeave = leaveOnly ? !override?.rest && !isHoliday : !hasOt;
+  const canHoliday = leaveOnly && !override?.rest && (!hasLeave || isHoliday);
 
   const openEdit = () => {
     setDraft(draftFromShift(override, fileShift));
@@ -145,6 +150,12 @@ export function DayEditPanels({
     setLeaveDraft(leaveDraftFrom(override?.perm));
     setChoosingKind(false);
     setPanel("leave");
+  };
+  const openHoliday = () => {
+    if (!canHoliday) return;
+    setLeaveDraft(leaveDraftFrom(override?.perm));
+    setHolidayOther(false);
+    setPanel("holiday");
   };
   const close = () => setPanel("closed");
 
@@ -202,16 +213,16 @@ export function DayEditPanels({
         </button>
         <button
           type="button"
-          onClick={openOt}
-          disabled={!canOvertime}
+          onClick={leaveOnly ? openHoliday : openOt}
+          disabled={leaveOnly ? !canHoliday : !canOvertime}
           aria-expanded={false}
           className={collapsedClass}
         >
-          <span className="text-[13px] font-semibold">Straordinario</span>
-          {hasOt && (
+          <span className="text-[13px] font-semibold">{leaveOnly ? "Festivo" : "Straordinario"}</span>
+          {(leaveOnly ? isHoliday : hasOt) && (
             <span
               role="img"
-              aria-label="Con straordinario"
+              aria-label={leaveOnly ? "Giorno festivo" : "Con straordinario"}
               className="absolute right-2 top-2 size-2 rounded-full"
               style={{ backgroundColor: accent }}
             />
@@ -226,7 +237,7 @@ export function DayEditPanels({
           className={collapsedClass}
         >
           <span className="text-[13px] font-semibold">Ferie e ROL</span>
-          {hasLeave && (
+          {hasLeave && !isHoliday && (
             <span
               role="img"
               aria-label="Con ferie o ROL"
@@ -390,6 +401,115 @@ export function DayEditPanels({
             >
               <Undo2 className="size-[18px]" aria-hidden="true" />
               Ripristina turno originale
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (panel === "holiday" && leaveOnly) {
+    // Giorno festivo: di solito 6 o 8 ore (pulsanti); con "Altro" 4, 5, 7 o 9 ore (pulsanti).
+    const durMin = toMinutes(leaveDraft.dur);
+    const durValid = durMin !== null && durMin > 0 && durMin <= LEAVE_MAX_MIN && durMin % LEAVE_STEP_MIN === 0;
+    const quick = durMin === 6 * 60 || durMin === 8 * 60;
+    const showList = holidayOther || (durValid && !quick);
+    const options = [4 * 60, 5 * 60, 7 * 60, 9 * 60];
+    const pick = (m: number) => {
+      setHolidayOther(false);
+      setLeaveDraft({ ...leaveDraft, dur: minutesToTime(m) });
+    };
+    const choiceClass = "min-h-11 flex-1 rounded-xl text-[15px] font-semibold";
+    const choiceStyle = (on: boolean) => (on ? { backgroundColor: accent, color: accentText } : undefined);
+    return (
+      <div ref={cardRef} className={cardClass}>
+        <button
+          type="button"
+          onClick={close}
+          aria-expanded
+          className="flex w-full items-center justify-between gap-2 rounded-md text-left text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <h3 className="text-lg font-semibold">Festivo</h3>
+          <span className="inline-flex items-center gap-2.5">
+            {isHoliday && (
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span className="size-2 rounded-full" style={{ backgroundColor: accent }} />
+                Aggiunto
+              </span>
+            )}
+            <ChevronDown className="size-5 shrink-0 rotate-180" />
+          </span>
+        </button>
+
+        <div className="mt-1 flex flex-col gap-3">
+          <div className="text-base text-muted-foreground">{subtitle}</div>
+
+          <div className="flex gap-2" role="group" aria-label="Ore del giorno festivo">
+            <button type="button" onClick={() => pick(6 * 60)} className={cn(choiceClass, (durMin !== 6 * 60 || showList) && "border border-border text-foreground")} style={choiceStyle(durMin === 6 * 60 && !showList)}>
+              6 ore
+            </button>
+            <button type="button" onClick={() => pick(8 * 60)} className={cn(choiceClass, (durMin !== 8 * 60 || showList) && "border border-border text-foreground")} style={choiceStyle(durMin === 8 * 60 && !showList)}>
+              8 ore
+            </button>
+            <button type="button" onClick={() => setHolidayOther(true)} className={cn(choiceClass, !showList && "border border-border text-foreground")} style={choiceStyle(showList)}>
+              Altro
+            </button>
+          </div>
+
+          {showList && (
+            <div className="flex gap-2" role="group" aria-label="Altre ore del giorno festivo">
+              {options.map((m) => {
+                const on = durMin === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setLeaveDraft({ ...leaveDraft, dur: minutesToTime(m) })}
+                    className={cn(choiceClass, !on && "border border-border text-foreground")}
+                    style={choiceStyle(on)}
+                  >
+                    {m / 60} ore
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={close}
+              className="min-h-11 flex-1 rounded-xl border border-border text-[15px] text-foreground"
+            >
+              Annulla
+            </button>
+            <button
+              type="button"
+              disabled={!durValid}
+              onClick={() => {
+                if (durValid && durMin !== null) {
+                  onSaveLeave({ min: durMin, kind: "festivo" });
+                  close();
+                }
+              }}
+              className="min-h-11 flex-1 rounded-xl text-[15px] font-semibold disabled:opacity-40"
+              style={{ backgroundColor: accent, color: accentText }}
+            >
+              Salva
+            </button>
+          </div>
+
+          {isHoliday && (
+            <button
+              type="button"
+              onClick={() => {
+                onRemoveLeave();
+                close();
+              }}
+              className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-border text-[15px] text-foreground"
+            >
+              <Minus className="size-[18px]" aria-hidden="true" />
+              Rimuovi festivo
             </button>
           )}
         </div>

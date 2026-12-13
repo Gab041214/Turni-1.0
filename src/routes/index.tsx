@@ -1606,7 +1606,7 @@ function Index() {
                             {leaveAll && data.leave ? (
                               // Ferie/ROL sull'intero turno: l'orario resta salvato ma non si vede
                               <span className="text-[12px] font-bold leading-tight text-foreground sm:text-base">
-                                {data.leave.kind === "ferie" ? "Ferie" : "ROL"}
+                                {data.leave.kind === "ferie" ? "Ferie" : data.leave.kind === "festivo" ? "Festivo" : "ROL"}
                               </span>
                             ) : (
                               <>
@@ -1735,7 +1735,7 @@ function Index() {
                             </div>
                             {t.leave > 0 && (
                               <div className="mt-0.5 flex justify-between text-[13px]">
-                                <span className="text-muted-foreground">Ferie/ROL</span>
+                                <span className="text-muted-foreground">Ferie/ROL/festivi</span>
                                 <span className="font-semibold">{formatHours(t.leave)}</span>
                               </div>
                             )}
