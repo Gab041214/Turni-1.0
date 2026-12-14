@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type TouchEvent } from "react";
 import { flushSync } from "react-dom";
-import { Trash2, Users, Keyboard, Plus, ChevronDown, ChevronLeft, ChevronRight, Check, Sun, Moon, Monitor, FileText, ArrowRight, ArrowLeftRight, X } from "lucide-react";
+import { Trash2, Users, Keyboard, Plus, ChevronDown, ChevronLeft, ChevronRight, Check, Sun, Moon, Monitor, FileText, CalendarPlus, ArrowRight, ArrowLeftRight, X } from "lucide-react";
 import { format, addDays, isToday, startOfMonth, endOfMonth, isSameMonth, startOfWeek, getDay, differenceInCalendarWeeks, differenceInCalendarDays, getDaysInMonth, subMonths, addMonths } from "date-fns";
 import { it } from "date-fns/locale";
 
@@ -31,6 +31,8 @@ import { cn } from "@/lib/utils";
 import { useThemePref, type ThemePref } from "@/lib/theme";
 import { DayEditPanels } from "@/components/shift-editor";
 import { buildBackup, countOverrides, mergeOverrides, parseBackup, saveJson } from "@/lib/backup";
+import { buildMonthIcs, countIcsEvents, saveIcs, type IcsDay } from "@/lib/month-ics";
+import { calUrls, deleteCalendar, loadCalKeys, newCalKeys, pushCalendar, saveCalKeys, type CalKeys } from "@/lib/cal-sync";
 import { buildMonthPdf, buildMonthReport, savePdf, type MonthRow } from "@/lib/month-report";
 import { fileAnchor, loadFiles, saveFiles, trimFiles, type FileStore } from "@/lib/files";
 import {
@@ -673,6 +675,59 @@ function Index() {
   // Esito dell'ultima esportazione/importazione delle modifiche, mostrato sotto i pulsanti.
   const [backupNote, setBackupNote] = useState<{ title: string; body: string } | null>(null);
   const backupRef = useRef<HTMLInputElement>(null);
+  // Pop-up di spiegazione che precede la generazione del file per il calendario.
+  const [calendarAsk, setCalendarAsk] = useState(false);
+  // Calendario in abbonamento "Turni lavoro": codici (nel dispositivo) e stato dell'ultimo invio.
+  const [cal, setCal] = useState<CalKeys | null>(null);
+  const [calStatus, setCalStatus] = useState<"idle" | "sending" | "ok" | "error" | "code" | "off" | "nokv">("idle");
+  const [calCodeDraft, setCalCodeDraft] = useState("");
+  const [calSyncedAt, setCalSyncedAt] = useState("");
+  const [calCopied, setCalCopied] = useState(false);
+  const [calTick, setCalTick] = useState(0);
+  const calSentRef = useRef("");
+  useEffect(() => setCal(loadCalKeys()), []);
+  // Il pulsante Calendario è nascosto: compare e sparisce con 5 tocchi sulla scritta "Mese". "Turni lavoro" continua a funzionare anche con il pulsante nascosto.
+  const [calUnlocked, setCalUnlocked] = useState(false);
+  const calTaps = useRef({ n: 0, t: 0 });
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem("turni.cal.visible");
+      // Chi aveva già attivato "Turni lavoro" prima di questa novità vede il pulsante senza dover sbloccare.
+      setCalUnlocked(stored === null ? !!loadCalKeys() : stored === "1");
+    } catch {
+      // memoria non disponibile
+    }
+  }, []);
+  const calendarVisible = calUnlocked;
+  const tapUnlockCalendar = () => {
+    const now = Date.now();
+    const c = calTaps.current;
+    c.n = now - c.t > 3000 ? 1 : c.n + 1;
+    c.t = now;
+    if (c.n < 5) return;
+    c.n = 0;
+    const next = !calUnlocked;
+    setCalUnlocked(next);
+    try {
+      localStorage.setItem("turni.cal.visible", next ? "1" : "0");
+    } catch {
+      // memoria non disponibile
+    }
+    setBackupNote(
+      next
+        ? { title: "Calendario sbloccato", body: "Ora il pulsante Calendario è visibile. Per nasconderlo di nuovo, ripeti i 5 tocchi su Mese." }
+        : { title: "Calendario nascosto", body: "Il pulsante Calendario non si vede più." },
+    );
+  };
+  useEffect(() => {
+    // Tornata la rete, si riprova a inviare.
+    const again = () => {
+      calSentRef.current = "";
+      setCalTick((n) => n + 1);
+    };
+    window.addEventListener("online", again);
+    return () => window.removeEventListener("online", again);
+  }, []);
   const [monthMenuOpen, setMonthMenuOpen] = useState(false);
   const [popupDate, setPopupDate] = useState<Date | null>(null);
   // Tessera di cui è aperto il riquadro "Turno originale" (toccando il pallino): "settimana-giorno".
@@ -1218,7 +1273,7 @@ function Index() {
   const canEditShift = hasFiles && !!selected;
 
   // Tutti i giorni del mese mostrato, con il turno finale (modifiche e straordinari compresi).
-  const monthReport = useMemo(() => {
+  const monthDays = useMemo(() => {
     const days: MonthRow[] = [];
     if (month && selected) {
       const count = getDaysInMonth(month);
@@ -1227,9 +1282,10 @@ function Index() {
         days.push({ date, data: applyOverride(resolveDay(selected, date)?.data ?? null, overrideFor(date, selected)) });
       }
     }
-    // Orari di chiusura per giorno della settimana (Orari di esercizio): servono al lucchetto "Chiusura" del PDF
-    return buildMonthReport(days, hours.map((h) => h.close));
-  }, [month, selected, resolveDay, overrideFor, hours]);
+    return days;
+  }, [month, selected, resolveDay, overrideFor]);
+  // Orari di chiusura per giorno della settimana (Orari di esercizio): servono al lucchetto "Chiusura" del PDF
+  const monthReport = useMemo(() => buildMonthReport(monthDays, hours.map((h) => h.close)), [monthDays, hours]);
   // Se mancano dei giorni il totale è parziale.
   const partialNote = notice?.partial ?? null;
   const monthLabel = month ? format(month, "MMMM yyyy", { locale: it }).replace(/^./, (c) => c.toUpperCase()) : "";
@@ -1247,6 +1303,114 @@ function Index() {
     });
     const safeName = selected.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "turni";
     void savePdf(bytes, `Turni-${safeName}-${format(month!, "yyyy-MM")}.pdf`);
+  };
+  // Tutti i giorni coperti dai file caricati, per il calendario in abbonamento (nominativo selezionato).
+  const calendarDays = useMemo(() => {
+    const out: IcsDay[] = [];
+    if (!selected) return out;
+    const seen = new Set<string>();
+    for (const f of fileList) {
+      for (let i = 0; i < f.weeks * 7; i++) {
+        const date = addDays(f.anchor, i);
+        const k = dayKey(date);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({ date, data: applyOverride(resolveDay(selected, date)?.data ?? null, overrideFor(date, selected)) });
+      }
+    }
+    return out;
+  }, [fileList, selected, resolveDay, overrideFor]);
+  // A ogni modifica il file del calendario "Turni lavoro" viene reinviato (dopo una breve attesa).
+  useEffect(() => {
+    if (!cal || !selected || calendarDays.length === 0) return;
+    const ics = buildMonthIcs(selected, calendarDays, hours, new Date(), true);
+    const signature = ics.replace(/^DTSTAMP:.*$/gm, "");
+    if (signature === calSentRef.current) return;
+    setCalStatus("sending");
+    const timer = setTimeout(() => {
+      void pushCalendar(cal, ics).then((result) => {
+        if (result === "ok") {
+          calSentRef.current = signature;
+          setCalStatus("ok");
+          setCalSyncedAt(format(new Date(), "HH:mm"));
+        } else {
+          setCalStatus(result);
+        }
+      });
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [cal, selected, calendarDays, hours, calTick]);
+  const enableCal = (code: string) => {
+    const keys = newCalKeys(code.trim());
+    saveCalKeys(keys);
+    calSentRef.current = "";
+    setCalStatus("idle");
+    setCal(keys);
+  };
+  // Azioni delicate ("Nuovo indirizzo", "Disattiva e cancella online"): chiedono di nuovo il codice personale.
+  const [calGuard, setCalGuard] = useState<null | "renew" | "disable" | "copy" | "add">(null);
+  const [calGuardCode, setCalGuardCode] = useState("");
+  const [calGuardError, setCalGuardError] = useState(false);
+  const askCalGuard = (action: "renew" | "disable" | "copy" | "add") => {
+    setCalGuard(action);
+    setCalGuardCode("");
+    setCalGuardError(false);
+  };
+  const confirmCalGuard = () => {
+    if (!cal || !calGuard) return;
+    if (calGuardCode.trim() !== cal.code.trim()) {
+      setCalGuardError(true);
+      return;
+    }
+    const action = calGuard;
+    setCalGuard(null);
+    setCalGuardCode("");
+    setCalGuardError(false);
+    if (action === "renew") void renewCal();
+    else if (action === "disable") void disableCal();
+    else if (action === "copy") void copyCalUrl();
+    else window.location.href = calUrls(cal.token).webcal;
+  };
+  const disableCal = async () => {
+    if (!cal) return;
+    await deleteCalendar(cal);
+    saveCalKeys(null);
+    calSentRef.current = "";
+    setCal(null);
+    setCalStatus("idle");
+  };
+  const renewCal = async () => {
+    if (!cal) return;
+    await deleteCalendar(cal);
+    enableCal(cal.code);
+  };
+  const copyCalUrl = async () => {
+    if (!cal) return;
+    try {
+      await navigator.clipboard.writeText(calUrls(cal.token).https);
+      setCalCopied(true);
+      setTimeout(() => setCalCopied(false), 2000);
+    } catch {
+      // appunti non disponibili
+    }
+  };
+  // Esporta il mese mostrato nel calendario del telefono (file .ics): un evento per ogni turno, ferie o ROL.
+  const exportCalendar = () => {
+    if (!hasMonth) return;
+    if (countIcsEvents(monthDays) === 0) {
+      setBackupNote({ title: "Nessun evento da esportare", body: "In questo mese non ci sono turni, ferie, ROL o festivi." });
+      return;
+    }
+    setCalendarAsk(true);
+  };
+  // "OK" nel pop-up: genera davvero il file .ics.
+  const confirmCalendar = () => {
+    setCalendarAsk(false);
+    if (!hasMonth) return;
+    setSettingsOpen(false);
+    setOvertimeOpen(false);
+    const safeName = selected.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "turni";
+    void saveIcs(buildMonthIcs(selected, monthDays, hours), `Turni-${safeName}-${format(month!, "yyyy-MM")}.ics`);
   };
   // Esporta le modifiche di tutti i mesi in un file; sui telefoni si apre la condivisione.
   const exportBackup = () => {
@@ -2046,29 +2210,46 @@ function Index() {
                     </button>
                     {advancedOpen && (
                       <div className="animate-in fade-in-0 slide-in-from-top-1 -mx-3.5 min-h-0 overflow-y-auto overscroll-contain px-3.5 pt-1 duration-200 motion-reduce:animate-none">
-                    <p className="mb-1.5 text-xs font-medium text-muted-foreground">Mese</p>
-                    <div className="flex items-center gap-2">
+                    <p
+                      onClick={tapUnlockCalendar}
+                      className="mb-1.5 select-none text-xs font-medium text-muted-foreground [-webkit-tap-highlight-color:transparent]"
+                    >
+                      Mese
+                    </p>
+                    <div className="flex items-stretch gap-2">
                       <button
                         type="button"
                         disabled={!hasMonth}
                         aria-expanded={overtimeOpen}
                         onClick={toggleOvertime}
-                        className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-1 rounded-[14px] px-2.5 text-left text-sm font-semibold text-foreground disabled:opacity-40"
+                        className="flex min-h-[58px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[14px] px-1 text-[12px] font-semibold text-foreground disabled:opacity-40"
                         style={{ backgroundColor: "var(--glass-chip)" }}
                       >
+                        <ChevronDown className={cn("size-5 shrink-0 transition-transform duration-200", overtimeOpen && "rotate-180")} />
                         Straordinari
-                        <ChevronDown className={cn("size-4 shrink-0 transition-transform duration-200", overtimeOpen && "rotate-180")} />
                       </button>
                       <button
                         type="button"
                         disabled={!hasMonth}
                         onClick={generatePdf}
-                        className="flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-[14px] px-2 text-sm font-semibold text-foreground disabled:opacity-40"
+                        className="flex min-h-[58px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[14px] px-1 text-[12px] font-semibold text-foreground disabled:opacity-40"
                         style={{ backgroundColor: "var(--glass-chip)" }}
                       >
-                        <FileText className="size-4 shrink-0" />
-                        Genera PDF
+                        <FileText className="size-5 shrink-0" />
+                        PDF
                       </button>
+                      {calendarVisible && (
+                        <button
+                          type="button"
+                          disabled={!hasMonth}
+                          onClick={exportCalendar}
+                          className="flex min-h-[58px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[14px] px-1 text-[12px] font-semibold text-foreground disabled:opacity-40"
+                          style={{ backgroundColor: "var(--glass-chip)" }}
+                        >
+                          <CalendarPlus className="size-5 shrink-0" />
+                          Calendario
+                        </button>
+                      )}
                     </div>
                       {overtimeOpen && hasMonth && (
                         <div
@@ -2474,6 +2655,167 @@ function Index() {
           </p>
         )}
       </div>
+
+      <Dialog open={calendarAsk} onOpenChange={setCalendarAsk}>
+        <DialogContent
+          className="top-[max(1rem,calc(50dvh-380px))] max-h-[calc(100dvh-2rem)] w-[360px] max-w-[calc(100vw-1rem)] translate-y-0 gap-3.5 border-0 bg-transparent px-2 pb-3 pt-0 shadow-none sm:rounded-none"
+          showCloseButton={false}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+        >
+          <div className="ios-card glass rounded-[28px] p-5">
+            <DialogTitle className="sr-only">Esporta nel calendario</DialogTitle>
+            <div className="-mr-2 -mt-2 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setCalendarAsk(false)}
+                aria-label="Chiudi"
+                className="flex size-11 items-center justify-center rounded-full text-foreground"
+                style={{ backgroundColor: "var(--glass-chip)" }}
+              >
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <path d="M3 3l10 10M13 3L3 13" />
+                </svg>
+              </button>
+            </div>
+            <p className="mt-2 text-lg font-semibold leading-snug">
+              Crea file .ics del mese di {month ? dateCapitalized(month, "MMMM yyyy") : ""}
+            </p>
+            <p className="mt-2 text-[15px] leading-snug text-foreground/80">
+              Turni, ferie, ROL e festivi. Invialo per mail e apri l’allegato per aggiungerli al calendario.
+            </p>
+            <button
+              type="button"
+              onClick={confirmCalendar}
+              className="mt-4 flex min-h-[46px] w-full items-center justify-center rounded-[14px] text-[15px] font-semibold"
+              style={{ backgroundColor: accent, color: contrastTextColor(accent) }}
+            >
+              Crea file
+            </button>
+
+            <div className="mt-5 border-t border-border/60 pt-4">
+              <p className="text-lg font-semibold leading-snug">Importa direttamente nel calendario Turni lavoro</p>
+              {!cal ? (
+                <>
+                  <p className="mt-2 text-[15px] leading-snug text-foreground/80">Si aggiorna automaticamente. Turni salvati online.</p>
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={calCodeDraft}
+                    onChange={(ev) => setCalCodeDraft(ev.target.value)}
+                    placeholder="Codice personale"
+                    aria-label="Codice personale"
+                    className="mt-3 min-h-[46px] w-full rounded-[14px] px-3.5 text-[15px] text-foreground outline-none placeholder:text-muted-foreground"
+                    style={{ backgroundColor: "var(--glass-chip)" }}
+                  />
+                  <button
+                    type="button"
+                    disabled={calCodeDraft.trim().length < 8}
+                    onClick={() => {
+                      enableCal(calCodeDraft);
+                      setCalCodeDraft("");
+                    }}
+                    className="mt-2 flex min-h-[46px] w-full items-center justify-center rounded-[14px] text-[15px] font-semibold text-foreground disabled:opacity-40"
+                    style={{ backgroundColor: "var(--glass-chip)" }}
+                  >
+                    Attiva
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="mt-1.5 text-sm leading-snug text-muted-foreground">
+                    {calStatus === "sending" && "Invio in corso…"}
+                    {calStatus === "ok" && `Aggiornato alle ${calSyncedAt}. Il telefono lo rilegge da solo.`}
+                    {calStatus === "error" && "Invio non riuscito: riprovo appena torna la rete."}
+                    {calStatus === "code" && "Codice personale sbagliato. Disattiva e riprova."}
+                    {calStatus === "off" && "Manca il segreto CALENDARIO_CODICE (o è più corto di 8 caratteri) in questa versione."}
+                    {calStatus === "nokv" && "Manca il collegamento all’archivio KV (CALENDARIO) in questa versione."}
+                    {calStatus === "idle" && "Attivo."}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => askCalGuard("add")}
+                    className="mt-3 flex min-h-[46px] w-full items-center justify-center rounded-[14px] text-[15px] font-semibold"
+                    style={{ backgroundColor: accent, color: contrastTextColor(accent) }}
+                  >
+                    Aggiungi al Calendario
+                  </button>
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => askCalGuard("copy")}
+                      className="flex min-h-[44px] flex-1 items-center justify-center rounded-[14px] text-[14px] font-semibold text-foreground"
+                      style={{ backgroundColor: "var(--glass-chip)" }}
+                    >
+                      {calCopied ? "Copiato" : "Copia indirizzo"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => askCalGuard("renew")}
+                      className="flex min-h-[44px] flex-1 items-center justify-center rounded-[14px] text-[14px] font-semibold text-foreground"
+                      style={{ backgroundColor: "var(--glass-chip)" }}
+                    >
+                      Nuovo indirizzo
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => askCalGuard("disable")}
+                    className="mt-2 flex min-h-[44px] w-full items-center justify-center rounded-[14px] text-[14px] font-semibold text-foreground"
+                    style={{ backgroundColor: "var(--glass-chip)" }}
+                  >
+                    Disattiva e cancella online
+                  </button>
+                  {calGuard && (
+                    <div className="mt-3 rounded-[14px] p-3" style={{ backgroundColor: "var(--glass-chip)" }}>
+                      <p className="text-[14px] font-semibold leading-snug">
+                        {calGuard === "renew"
+                          ? "Nuovo indirizzo"
+                          : calGuard === "disable"
+                            ? "Disattiva e cancella online"
+                            : calGuard === "copy"
+                              ? "Copia indirizzo"
+                              : "Aggiungi al Calendario"}
+                        : inserisci il codice personale
+                      </p>
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={calGuardCode}
+                        onChange={(ev) => {
+                          setCalGuardCode(ev.target.value);
+                          setCalGuardError(false);
+                        }}
+                        placeholder="Codice personale"
+                        aria-label="Codice personale"
+                        className="mt-2 min-h-[44px] w-full rounded-[12px] bg-background/60 px-3 text-[15px] text-foreground outline-none placeholder:text-muted-foreground"
+                      />
+                      {calGuardError && <p className="mt-1.5 text-[13px] text-destructive">Codice sbagliato.</p>}
+                      <div className="mt-2 flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setCalGuard(null)}
+                          className="flex min-h-[44px] flex-1 items-center justify-center rounded-[12px] bg-background/60 text-[14px] font-semibold text-foreground"
+                        >
+                          Annulla
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!calGuardCode.trim()}
+                          onClick={confirmCalGuard}
+                          className="flex min-h-[44px] flex-1 items-center justify-center rounded-[12px] text-[14px] font-semibold disabled:opacity-40"
+                          style={{ backgroundColor: accent, color: contrastTextColor(accent) }}
+                        >
+                          Conferma
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!dayPopup} onOpenChange={(o) => !o && setPopupDate(null)}>
         <DialogContent
