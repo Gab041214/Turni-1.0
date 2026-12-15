@@ -15,7 +15,7 @@ Questa è la versione Turni 1.0, la copia stabile e collaudata: riceve le novit�
 - Orari di esercizio per giorno della settimana, dedotti dai file e correggibili
 - Report mensile in PDF
 - Tema chiaro e scuro, colore d'accento a scelta
-- Calendario in abbonamento "Turni lavoro" (facoltativo, nascosto: compare con 5 tocchi sulla scritta "Mese" nelle impostazioni): a ogni modifica l'app invia il file .ics a un archivio KV di Cloudflare (binding `CALENDARIO`) che lo pubblica su un indirizzo segreto. Si attiva solo con un codice personale, che sul Worker è il segreto `CALENDARIO_CODICE`; senza il segreto la funzione è spenta. Codici e logica in `src/lib/cal-sync.ts` e `src/lib/cal-server.ts`
+- Calendario in abbonamento "Orari - Nome" (facoltativo): a ogni modifica l'app invia il file .ics a un archivio KV di Cloudflare (binding `CALENDARIO`), che lo pubblica su un indirizzo segreto da aggiungere al Calendario del telefono. Si attiva e si aggiorna solo con un codice personale: `CALENDARIO_CODICE` è il codice principale (vale per qualsiasi nome); i codici dei colleghi si creano dall'app ("Gestisci colleghi", visibile con 5 tocchi in 3 secondi sul titolo "Calendario Orari", serve il codice principale), valgono solo per il proprio nome e nell'archivio KV resta solo la loro impronta cifrata; ogni collega può sostituire il proprio con uno scelto da lui ("Cambia codice", l'indirizzo del calendario non cambia) e dopo 5 codici sbagliati il nome resta bloccato 10 minuti. Senza il segreto la funzione è spenta. Codici e logica in `src/lib/cal-sync.ts` e `src/lib/cal-server.ts`
 - Per il resto nessun server dati: tutto resta nel dispositivo (localStorage)
 
 ## Il file Excel
